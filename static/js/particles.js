@@ -22,7 +22,7 @@
       return s;
     }
     resize() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1);
       this.dpr = dpr;
       this.w = this.c.clientWidth; this.h = this.c.clientHeight;
       this.c.width = this.w * dpr; this.c.height = this.h * dpr;
@@ -53,6 +53,12 @@
       }
     }
     frame(dt, dynamic) {
+      // 静态无特效时降到 20fps 更新，肉眼无差、Canvas2D 开销减 2/3
+      if (!dynamic && !this.bursts.length && !this.streaks.length) {
+        this._idleAcc = (this._idleAcc || 0) + dt;
+        if (this._idleAcc < 1 / 20) return;
+        dt = this._idleAcc; this._idleAcc = 0;
+      } else this._idleAcc = 0;
       const ctx = this.ctx, th = W.theme.current() || W.theme.DEFAULT;
       const a = th.accent.map(Math.round).join(','), b = th.accent2.map(Math.round).join(','), gl = th.glow.map(Math.round).join(',');
       ctx.clearRect(0, 0, this.w, this.h);

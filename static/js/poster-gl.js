@@ -45,6 +45,7 @@ float asp(){ return uRes.x / uRes.y; }
 
 /* ---------- 静图转动态的位移场（屏幕坐标） ---------- */
 vec2 flowField(vec2 t, vec2 foc){
+  if (uWave < 0.001) return vec2(0.0);
   float tm = uTime;
   float calm = smoothstep(0.05, 0.36, distance(t * vec2(asp(), 1.0), foc * vec2(asp(), 1.0)));
   calm = 0.35 + 0.65 * calm;
@@ -246,7 +247,7 @@ void main(){
 
   // 光泽流动 + 斜向扫光
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
-  float caustic = pow(fbm(t * vec2(6.0, 10.0) + vec2(uTime * 0.08, uTime * 0.12)), 3.0);
+  float caustic = uWave > 0.001 ? pow(fbm(t * vec2(6.0, 10.0) + vec2(uTime * 0.08, uTime * 0.12)), 3.0) : 0.0;
   col += col * caustic * smoothstep(0.5, 0.95, lum) * 0.35 * uWave;
   if (uSweep > 0.5) {
     float sweep = fract(uTime * 0.045);
@@ -379,13 +380,15 @@ void main(){
     ripple(x, y, strength) {
       this.rips[this.ripIdx] = [x, y, this.time, strength == null ? 1 : strength];
       this.ripIdx = (this.ripIdx + 1) % 6;
+      this.dirty = true;
     }
-    setMouse(x, y) { this.mouse[0] = x; this.mouse[1] = y; }
-    setDynamic(on) { this.dynamic = on; }
+    setMouse(x, y) { this.mouse[0] = x; this.mouse[1] = y; this.dirty = true; }
+    setDynamic(on) { this.dynamic = on; this.dirty = true; }
     setColors(th) {
       const n = c => c.map(v => v / 255);
       this.deep = n(th.deep); this.accent = n(th.accent); this.glow = n(th.glow);
       if (th.crystal) { this.crystal = n(th.crystal); this.crystalHi = n(th.crystalHi); }
+      this.dirty = true;
     }
     /* 海报在屏幕上的摆放：横屏铺满宽度（超宽屏除外），竖屏铺满海报区域 */
     box(Lr) {
@@ -430,6 +433,15 @@ void main(){
         }
       }
       const L0 = this.layers[0]; if (!L0) return;
+      // 按需渲染：静态且无交互时跳过全屏 shader 重绘（鼠标/悬浮/切图/主题变化会唤醒）
+      if (this._lastTris !== this.tris) { this._lastTris = this.tris; this.dirty = true; }
+      const activeRip = this.rips.some(r => r[3] > 0 && this.time - r[2] < 2.6);
+      const mouseMoving = Math.abs(this.mouse[0] - this.mouseS[0]) + Math.abs(this.mouse[1] - this.mouseS[1]) > 0.0004
+        || Math.abs(this.vel[0]) + Math.abs(this.vel[1]) > 0.002;
+      const needFrame = this.dirty || this.dynamic || this.transitioning || this.fade < 0.999
+        || Math.abs(this.wave - wt) > 0.001 || activeRip || mouseMoving || L0.video;
+      if (!needFrame) return;
+      this.dirty = false;
       const L1 = this.layers[1] || L0;
       gl.useProgram(this.prog);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex[0]); gl.uniform1i(this.u.uTex0, 0);

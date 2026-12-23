@@ -470,6 +470,10 @@ kbd { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 4p
   -webkit-mask-image: linear-gradient(to bottom, #000 58%, transparent 94%);
   mask-image: linear-gradient(to bottom, #000 58%, transparent 94%);
 }
+.art.alcy img {
+  filter: brightness(1.05) contrast(1.04) saturate(1.06) drop-shadow(0 6px 6px rgba(0, 0, 0, .45)) drop-shadow(0 0 7px rgba(var(--glow-rgb), .45));
+  -webkit-user-drag: none; user-select: none; pointer-events: none;
+}
 .art.a1 { transform: translate(calc(-50% + var(--s) * 34%), calc(-50% - var(--s) * 20%)) scale(calc(1 + var(--s) * .4)) rotate(calc(var(--s) * 8deg)); }
 .art.a1 img { animation-duration: 3.4s; animation-delay: -1.2s; }
 @keyframes art-float { 0%, 100% { translate: 0 0; } 50% { translate: 0 -5%; } }
@@ -484,6 +488,7 @@ body:not(.dynamic) .art img { animation: none; }
 }
 #shards.narrow .art.a1 { display: none; }
 #shards.narrow .art.a0 { scale: .74; translate: 0 8%; }
+#shards.narrow .art.alcy.a0 { top: calc(var(--cy) - 10%); scale: .82; translate: -10px 0; }
 #shards.has-hover .shard:not(.is-hover) { filter: saturate(.85) brightness(.78); }
 .shard.flash .sh-svg { animation: flash .6s ease-out; }
 @keyframes flash { 0% { filter: drop-shadow(0 0 30px #fff) brightness(2.4); } 100% {} }

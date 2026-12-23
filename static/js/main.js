@@ -38,8 +38,8 @@
     if (p.objectUrl) return p.objectUrl;
     const E = window.X7BB_EMBED;
     // 壁纸接口：等预取完成，只用真实 blob；兜底 data URI 不采用，改直连让 loadMedia 无 CORS 回退
-    if (window.X7BB_WALL_READY && /t\.alcy\.cc\/ycy\//.test(p.src)) {
-      const m = /[?&]t=(\d+)/.exec(p.src);
+    if (window.X7BB_WALL_READY && /x7zy\.com\/7\/api\/.*[?&]t=动漫图片/.test(p.src)) {
+      const m = /[?&]s=(\d+)/.exec(p.src);
       if (m) {
         await window.X7BB_WALL_READY(+m[1]);
         if (E[p.src] && E[p.src].startsWith('blob:')) return E[p.src];
@@ -70,7 +70,8 @@
       });
       // 优先 CORS 加载（供 WebGL 纹理）；失败则回退无 CORS 加载（上传会失败并自动降级 DOM 模式显示）
       const loads = [];
-      [...new Set([src, p.mirror].filter(Boolean))].forEach(url => {
+      const candidates = src.startsWith('blob:') ? [src] : [...new Set([src, p.mirror].filter(Boolean))];
+      candidates.forEach(url => {
         loads.push(tryImg(url, true));
         if (/^https?:/.test(url) && !url.startsWith(location.origin)) loads.push(tryImg(url, false));
       });
@@ -195,11 +196,12 @@
       d.className = 'thumb'; d.tabIndex = 0; d.dataset.i = i;
       if (p.orientation === 'portrait') d.classList.add('portrait');
       const E = window.X7BB_EMBED;
-      // 缩略图复用主图 blob，与主图保持一致（thumb 字段 w=333 仅备用，不实际加载）
-      let thumbSrc = p.objectUrl || (E && E[p.src]) || p.thumb || p.poster || p.src;
+      const isWall = !p.objectUrl && window.X7BB_WALL_READY && /x7zy\.com\/7\/api\/.*[?&]t=动漫图片/.test(p.src);
+      // 接口带 CORP: same-site，<img> 直连会被拦成裂图；壁纸缩略图一律用 CORS fetch 的 blob
+      let thumbSrc = p.objectUrl || (E && E[p.src]) || (isWall ? '' : (p.thumb || p.poster || p.src));
       const media = p.type === 'video' && !p.thumb && !p.poster
         ? `<video src="${thumbSrc}" muted loop playsinline preload="metadata"></video>`
-        : `<img src="${thumbSrc}" alt="" loading="lazy">`;
+        : `<img${thumbSrc ? ` src="${thumbSrc}"` : ''} alt="" loading="lazy">`;
       d.innerHTML = `${media}<span class="t-cap">${p.title || '未命名'}</span>` +
         (p.type === 'video' ? '<span class="t-badge">视频</span>' : (p.user ? '<span class="t-badge">自定义</span>' : '')) +
         (p.user ? '<button class="t-del" title="删除" aria-label="删除">×</button>' : '');
@@ -210,12 +212,13 @@
       d.addEventListener('keydown', e => { if (e.key === 'Enter') d.click(); });
       const v = d.querySelector('video');
       if (v) { d.addEventListener('mouseenter', () => v.play().catch(() => { })); d.addEventListener('mouseleave', () => v.pause()); }
-      // 预取完成后，缩略图替换为与主图相同的 blob（保证同图）
-      if (!p.objectUrl && window.X7BB_WALL_READY && /t\.alcy\.cc\/ycy\//.test(p.src)) {
-        const m = /[?&]t=(\d+)/.exec(p.src);
+      // 预取完成后，缩略图替换为与主图相同的 blob（保证同图、且不受 CORP 拦截）
+      if (isWall) {
+        const m = /[?&]s=(\d+)/.exec(p.src);
         if (m) {
           const im = d.querySelector('img');
-          window.X7BB_WALL_READY(+m[1]).then(() => {
+          if (E[p.src] && im) im.src = E[p.src];
+          else window.X7BB_WALL_READY(+m[1]).then(() => {
             if (E[p.src] && im) im.src = E[p.src];
           });
         }
@@ -370,10 +373,13 @@
 
 
   /* ---------------- 主循环 ---------------- */
-  let last = performance.now(), slow = 0;
+  let last = performance.now(), slow = 0, acc = 0;
   const DT_MAX = /fast/.test(location.hash) ? 0.5 : 0.05; // #fast 仅用于低帧率环境调试
   function loop(now) {
-    const dt = Math.min(DT_MAX, (now - last) / 1000); last = now;
+    acc += Math.min(DT_MAX, (now - last) / 1000); last = now;
+    // 动态壁纸渲染上限 30fps：视觉顺滑，GPU/主线程负载减半
+    if (acc < 1 / 30 && !gl?.transitioning) { requestAnimationFrame(loop); return; }
+    const dt = acc; acc = 0;
     if (!state.ready) { requestAnimationFrame(loop); return; }
     W.theme.tick(dt);
     const th = W.theme.current();
@@ -382,7 +388,7 @@
       gl.tris = shards.tris;
       gl.frame(dt);
       // 性能保护：持续掉帧时降低分辨率
-      slow = dt > 1 / 38 ? slow + dt : Math.max(0, slow - dt * 0.5);
+      slow = dt > 1 / 24 ? slow + dt : Math.max(0, slow - dt * 0.5);
       if (DT_MAX < 0.1 && slow > 2.5 && (gl.maxDpr || 1.0) > 1) { gl.maxDpr = 1; gl.resize(); slow = 0; }
     }
     particles.frame(dt, state.dynamic);
@@ -402,16 +408,16 @@
     const saved = await W.store.all();
     saved.sort((a, b) => a.created - b.created).forEach(r => state.list.push(toPoster(r)));
 
-    // 一次性：把开关类偏好重置为「截图默认」（动态壁纸开/自动轮播开/波动1），之后手动改的偏好照常记忆
+    // 一次性：把开关类偏好重置为「默认开 + 流畅参数」，之后手动改的偏好照常记忆
     try {
-      if (!localStorage.getItem('x7bb:defaults-on-v3')) {
+      if (!localStorage.getItem('x7bb:defaults-perf-v4')) {
         ['dynamic', 'autoplay', 'sweep', 'gain'].forEach(k => localStorage.removeItem('x7bb:' + k));
-        localStorage.setItem('x7bb:defaults-on-v3', '1');
+        localStorage.setItem('x7bb:defaults-perf-v4', '1');
       }
     } catch (e) {}
 
     const d = W.store.pref('dynamic');
-    // 默认开（按截图）；reduceMotion 时仍关闭；D 键随时可切
+    // 默认开（动态壁纸 D / 自动轮播 7s 均默认开）；30fps 上限 + 按需渲染保证流畅
     setDynamic(reduceMotion ? false : (d == null ? true : d));
     const a = W.store.pref('autoplay');
     setAutoplay(a == null ? CFG.autoplay > 0 : a);

@@ -135,44 +135,103 @@
     return `<span class="wave" style="left:${pct(g.c[0]).toFixed(1)}%;top:${pct(g.c[1]).toFixed(1)}%"><i></i><i></i><i></i></span>`;
   }
 
+  /* ---------- 透明立绘：同屏去重 + 会话缓存（仅刷新才重取） ---------- */
+  const AL = /^https:////x7zy/.com//7//api///;
+  const AL_MAX_TRY = 3;
+  const alSeen = new Set();             // 本次页面会话已用图像指纹
+  const alCache = new Map();            // 站点 s -> Blob URL；翻页复用，刷新才重新随机
+  let alActive = 0;
+  const alQueue = [];
+
+  function alEnqueue(fn) {
+    return new Promise(resolve => {
+      alQueue.push({ fn, resolve });
+      const pump = () => {
+        if (alActive >= 2 || !alQueue.length) return;
+        const job = alQueue.shift(); alActive++;
+        Promise.resolve().then(job.fn).then(v => { alActive--; job.resolve(v); pump(); }, () => { alActive--; job.resolve(); pump(); });
+      };
+      pump();
+    });
+  }
+
+  function alFingerprint(bmp) {
+    const c = document.createElement('canvas'); c.width = c.height = 16;
+    const x = c.getContext('2d', { willReadFrequently: true });
+    x.drawImage(bmp, 0, 0, 16, 16);
+    const d = x.getImageData(0, 0, 16, 16).data;
+    let s = '';
+    for (let i = 0; i < d.length; i += 4) s += String.fromCharCode((d[i] >> 3 << 10) | (d[i + 1] >> 3 << 5) | (d[i + 2] >> 3), d[i + 3] >> 4);
+    return s;
+  }
+
+  async function alRun(img, baseUrl, key) {
+    if (key && alCache.has(key)) {
+      if (!img.artRemoved) { const u = alCache.get(key); img.dataset.blob = u; img.dataset.cached = '1'; img.src = u; }
+      return;
+    }
+    const deadline = performance.now() + 4000;
+    for (let attempt = 0; attempt < AL_MAX_TRY && !img.artRemoved && performance.now() < deadline; attempt++) {
+      const baseS = (baseUrl.match(/[?&]s=(\d+)/) || [0, attempt + 1])[1] * 1;
+      const s = baseS + attempt * 101 + (attempt ? Math.floor(Math.random() * 37) : 0);
+      const url = baseUrl.replace(/([?&])s=\d+/, `$1s=${s}`);
+      let fp = null, obj = null;
+      try {
+        const r = await fetch(url);
+        if (!r.ok) continue;
+        const blob = await r.blob();
+        if (img.artRemoved) return;
+        const bmp = await createImageBitmap(blob);
+        fp = alFingerprint(bmp);
+        bmp.close?.();
+        if (alSeen.has(fp)) continue;
+        alSeen.add(fp);                  /* 立即占位，杜绝并发撞图 */
+        obj = URL.createObjectURL(blob);
+        if (img.artRemoved) { URL.revokeObjectURL(obj); alSeen.delete(fp); return; }
+        if (key) alCache.set(key, obj);
+        img.dataset.blob = obj;
+        img.src = obj;
+        return;
+      } catch (e) { if (obj) URL.revokeObjectURL(obj); if (fp) alSeen.delete(fp); }
+    }
+    if (!img.artRemoved) img.style.display = 'none';
+  }
+
   function artImage(url) {
-    const key = url.split('/').pop();
-    const primary = window.X7BB_CONFIG.artSources?.[key];
-    return `<img ${primary ? `data-primary="${primary}" data-fallback="${url}"` : `src="${url}"`} alt="" draggable="false">`;
+    if (AL.test(url)) return `<img data-alcy="${url}" alt="" draggable="false" referrerpolicy="no-referrer">`;
+    return `<img src="${url}" alt="" draggable="false">`;
   }
 
   function loadArt(stand) {
     stand.querySelectorAll('.art img').forEach(img => {
-      let retries = 0;
-      const ready = new Promise(resolve => {
-        img.artReady = resolve;
-        img.onload = () => { clearTimeout(img.fallbackTimer); resolve(); };
-        img.onerror = () => {
-          navigator.serviceWorker?.controller?.postMessage({ type: 'evict', url: img.src });
-          if (!img.dataset.primary || img.src === img.dataset.fallback) img.fallbackTimer = setTimeout(() => {
-            if (img.artRemoved) return;
-            img.src = img.dataset.fallback || img.getAttribute('src');
-          }, Math.min(10000, 1500 * ++retries));
-        };
-        if (img.dataset.primary) {
-          img.fallbackTimer = setTimeout(() => { if (!img.complete || !img.naturalWidth) img.src = img.dataset.fallback; }, 3000);
-          img.src = img.dataset.primary;
-        } else if (img.complete && img.naturalWidth) resolve();
-      });
+      const alUrl = img.dataset.alcy;
+      let done;
+      const ready = new Promise(res => { done = () => res(); img.artReady = done; });
+      if (alUrl) {
+        const key = (alUrl.match(/[?&]s=(\d+)/) || [0, ''])[1];
+        alEnqueue(() => alRun(img, alUrl, key)).then(done);
+      } else {
+        img.onload = done;
+        img.onerror = done;
+        if (img.complete) done();
+      }
       window.X7BB.Boot?.track(ready, .5);
     });
   }
 
   function artFor(g, art) {
     if (!art || !art.length) return '';
-    const isChar = u => /(^|\/)char-/.test(u);
+    const isChar = u => /(^|\/)char-/.test(u) || AL.test(u);
+    const isAl = u => AL.test(u);
     const cx = pct(g.c[0]), cy = pct(g.c[1]), two = art.length > 1;
+    const cl = isAl(art[0]) ? ' alcy' : '';
+    const extra = cl ? `;--cy:${cy.toFixed(1)}%` : '';
     let html = isChar(art[0])
-      ? `<span class="art a0 char" style="left:${cx.toFixed(1)}%;top:${(cy - 21).toFixed(1)}%;width:${two ? 68 : 74}%">${artImage(art[0])}</span>`
-      : `<span class="art a0" style="left:${cx.toFixed(1)}%;top:${(cy - 6).toFixed(1)}%;width:${two ? 60 : 66}%">${artImage(art[0])}</span>`;
+      ? `<span class="art a0 char${cl}" style="left:${cx.toFixed(1)}%;top:${(cy - 21).toFixed(1)}%;width:${two ? 68 : 74}%${extra}">${artImage(art[0])}</span>`
+      : `<span class="art a0${cl}" style="left:${cx.toFixed(1)}%;top:${(cy - 6).toFixed(1)}%;width:${two ? 60 : 66}%${extra}">${artImage(art[0])}</span>`;
     if (two) {
       const sx = pct(lerp(g.c[0], g.corner[0], 0.62)), sy = pct(lerp(g.c[1], g.corner[1], 0.62));
-      html += `<span class="art a1${isChar(art[1]) ? ' char' : ''}" style="left:${sx.toFixed(1)}%;top:${sy.toFixed(1)}%;width:${isChar(art[1]) ? 46 : 40}%">${artImage(art[1])}</span>`;
+      html += `<span class="art a1${isChar(art[1]) ? ' char' : ''}${isAl(art[1]) ? ' alcy' : ''}" style="left:${sx.toFixed(1)}%;top:${sy.toFixed(1)}%;width:${isChar(art[1]) ? 46 : 40}%">${artImage(art[1])}</span>`;
     }
     return html;
   }
@@ -183,7 +242,7 @@
     constructor(root, card, sites, particles) {
       this.root = root; this.card = card; this.sites = sites; this.particles = particles;
       this.items = []; this.leaving = []; this.hover = null;
-      this.time = 0; this.mouse = [0.5, 0.5]; this.touch = false;
+      this.time = 0; this.mouse = [0.5, 0.5]; this._lm = [0.5, 0.5]; this.touch = false;
       this.page = 0; this.N = 0; this.started = false;
       this.labels = document.createElement('div'); this.labels.className = 'shard-labels';
       root.appendChild(this.labels);
@@ -377,7 +436,11 @@
         return it;
       });
     }
-    _remove(it) { it.stand.querySelectorAll('img').forEach(img => { img.artRemoved = true; clearTimeout(img.fallbackTimer); img.artReady?.(); }); it.el.remove(); it.stand.remove(); it.label.remove(); }
+    _remove(it) { it.stand.querySelectorAll('img').forEach(img => {
+      img.artRemoved = true;
+      if (img.dataset.blob && !Array.from(alCache.values()).includes(img.dataset.blob)) URL.revokeObjectURL(img.dataset.blob);
+      clearTimeout(img.fallbackTimer); img.artReady?.();
+    }); it.el.remove(); it.stand.remove(); it.label.remove(); }
 
     /* ---------- 切换 ---------- */
     go(p) {
@@ -419,6 +482,14 @@
 
     /* ---------- 每帧 ---------- */
     frame(dt, dynamic) {
+      // 静态且交互已稳定时跳过逐帧 DOM 写入与 3D 计算；鼠标/悬浮/翻页会唤醒
+      const moved = this.mouse[0] !== this._lm[0] || this.mouse[1] !== this._lm[1];
+      this._lm = [this.mouse[0], this.mouse[1]];
+      if (!dynamic && !moved && !this.hover && !this.leaving.length && this.time > 2.6 &&
+          this.items.every(it => Math.abs(it.h) < 0.002 && Math.abs(it.sp) < 0.002 && Math.abs(it.sv) < 0.002)) {
+        this.time += dt;
+        return;
+      }
       this.time += dt;
       const mx = this.mouse[0] - 0.5, my = this.mouse[1] - 0.5;
       const k = 1 - Math.pow(0.0005, dt);

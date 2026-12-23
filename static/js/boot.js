@@ -11,12 +11,12 @@
   if (document.readyState === 'complete') hide();
   else window.addEventListener('load', hide, { once: true });
 })();
-/* 加载壁纸：接口 https://t.alcy.cc/ycy/?t=N
+/* 加载壁纸：接口 https://x7zy.com/7/api/?t=动漫图片&w=1111&s=N
  * 首图立即预取（WebGL 取色与显示必需）；
  * 其余 9 张在首屏进入后空闲预取，不阻塞加载层。 */
 (function () {
-  const N = 10, KEY = u => u;
-  const api = n => 'https://t.alcy.cc/ycy/?t=' + n + '&w=1920';
+  const N = 3, KEY = u => u;
+  const api = n => 'https://x7zy.com/7/api/?t=动漫图片&w=1111&s=' + n;
   window.X7BB_EMBED = window.X7BB_EMBED || {};
   // 本地兜底图：预取失败时显示，避免裂图（canvas 生成，无网络依赖）
   const FALLBACK = (() => {
@@ -31,17 +31,25 @@
   })();
   window.X7BB_WALL_FALLBACK = FALLBACK;
   const jobs = new Map(); // url -> promise，供 main.js 按需等待
+  // 全局并发上限 3：避免面板一次性拉 10 张壁纸打满连接导致失败
+  let active = 0; const waiters = [];
+  async function withSlot(fn) {
+    if (active >= 3) await new Promise(r => waiters.push(r));
+    active++;
+    try { return await fn(); }
+    finally { active--; const next = waiters.shift(); if (next) next(); }
+  }
   const wait = ms => new Promise(r => setTimeout(r, ms));
   function grab(url) {
     if (jobs.has(url)) return jobs.get(url);
-    const get = () => fetch(url, { mode: 'cors', credentials: 'omit', cache: 'no-cache' })
+    const get = () => withSlot(() => fetch(url, { mode: 'cors', credentials: 'omit', cache: 'no-cache' })
       .then(r => r.ok ? r.blob() : Promise.reject())
-      .then(b => { window.X7BB_EMBED[KEY(url)] = URL.createObjectURL(b); });
-    // 随机图接口仅约 55% 响应带 CORS 头；重试至多 8 次（递增延迟避开同节点），失败概率降到 <1%
+      .then(b => { window.X7BB_EMBED[KEY(url)] = URL.createObjectURL(b); }));
+    // 随机图接口重试至多 3 次（递增延迟），失败时用兜底图保证主图与预览一致
     const job = (async () => {
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 3; i++) {
         try { await get(); return; }
-        catch (e) { if (i < 7) await wait(120 * (i + 1)); }
+        catch (e) { if (i < 2) await wait(120 * (i + 1)); }
       }
       if (FALLBACK) window.X7BB_EMBED[KEY(url)] = FALLBACK;
     })();
